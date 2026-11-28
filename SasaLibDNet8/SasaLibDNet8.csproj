@@ -120,7 +120,6 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<PackageReference Include="NeoSmart.AsyncLock" Version="3.2.1" />
 		<PackageReference Include="runtime.native.System.IO.Compression" Version="4.3.2" />
 		<PackageReference Include="stdole" Version="17.12.40391" />
 		<PackageReference Include="System.Buffers" Version="4.6.0" />
