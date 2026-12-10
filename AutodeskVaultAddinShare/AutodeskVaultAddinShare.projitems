@@ -9,5 +9,13 @@
     <Import_RootNamespace>AutodeskVaultAddinShare</Import_RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)ListAllFilesRecursive.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)sampleCode.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)SasaLibAutodeskVaultInfo.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)VaultSupport.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)VaultUtils.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)VDFControl.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)VDFControl_Test.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)VDFVaultForm.cs" />
   </ItemGroup>
 </Project>
