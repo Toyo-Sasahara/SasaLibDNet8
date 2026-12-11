@@ -178,4 +178,5 @@
     <Exec Command="xcopy &quot;$(ProjectDir)\VaultAddinDnet8DLLcopy\AdskLicensingSDK_*.dll&quot; &quot;$(TargetDir)&quot; /y&#xD;&#xA;" />
   </Target>
   <Import Project="..\SasaLibDNet8_AssemblyInfo\SasaLibDNet8_AssemblyInfo.projitems" Label="Shared" />
+  <Import Project="..\AutodeskVaultShare\AutodeskVaultAddinShare.projitems" Label="Shared" />
 </Project>

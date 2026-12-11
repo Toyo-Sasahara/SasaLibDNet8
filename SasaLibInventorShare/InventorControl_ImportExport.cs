@@ -127,7 +127,7 @@ namespace SasaLib.InventorAPI
         /// <param name="SaveFilesLocation"></param>
         /// <param name="ipt_replaceStartString"></param>
         /// <param name="iam_replaceStartString"></param>
-        public static void ConvertSolidworksModel(Inventor.Application oApp, string OpenLocation = @"D:\EPDM", string SaveFilesLocation = @"D:\MainVault\_製番別\一時的作業", string ipt_replaceStartString = null, string iam_replaceStartString = null)
+        public static void del_ConvertSolidworksModel(Inventor.Application oApp, string OpenLocation = @"D:\EPDM", string SaveFilesLocation = @"D:\MainVault\_製番別\一時的作業", string ipt_replaceStartString = null, string iam_replaceStartString = null)
         {
             string filename = InventorControl.FileSelectForRead(oApp, "SolidWorksファイルを選択", @"D:\EPDM", "*.sldprt;*.sldasm");
 
