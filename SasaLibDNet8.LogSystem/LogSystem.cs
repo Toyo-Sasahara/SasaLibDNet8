@@ -27,6 +27,10 @@ namespace SasaLibDNet8.LogSystem
         readonly string LocalLogFolder = System.IO.Path.GetTempPath();
 
         SasaLib.Logging logging;
+        private readonly object operationLock = new object();
+        private Task pendingOperation = Task.CompletedTask;
+        private Task disposeTask;
+        private bool disposed;
 
         /// <summary>
         /// ログ識別名 
@@ -77,25 +81,55 @@ namespace SasaLibDNet8.LogSystem
 
             this.CurrnetLogFolder = logFileFolder;
 
-            logging = CreateLogging(logFileFolder);
-
-            if (logging != null)
+            try
             {
-
-                WriteLine($"■SasaLib.Logging オブジェクトを 生成しました。CurrnetLogFolder={CurrnetLogFolder},identifier={Identifier}");
+                logging = CreateLogging(logFileFolder);
             }
-            else
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
             {
-                WriteLine($"※SasaLib.Logging  オブジェクトの 生成に失敗しました。CurrnetLogFolder={CurrnetLogFolder},identifier={Identifier}");
+                ReportFailure($"※ログファイルを開けません。{logFileFolder}: {ex.Message}。{LocalLogFolder} を使用します。");
+                logging = CreateLogging(LocalLogFolder);
+                CurrnetLogFolder = LocalLogFolder;
             }
+
+            WriteLine($"■SasaLib.Logging オブジェクトを 生成しました。CurrnetLogFolder={CurrnetLogFolder},identifier={Identifier}");
         }
 
         /// <summary>
-        /// 
+        /// 受け付け済みのログ出力を完了してからファイルを閉じます。
         /// </summary>
         public void Dispose()
         {
-            logging.Close();
+            Task completion;
+            lock (operationLock)
+            {
+                if (!disposed)
+                {
+                    disposed = true;
+                    disposeTask = pendingOperation.ContinueWith(_ => logging.Close(),
+                        CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+                }
+                completion = disposeTask;
+            }
+            completion.GetAwaiter().GetResult();
+        }
+
+        private Task<T> QueueOperation<T>(Func<T> operation)
+        {
+            lock (operationLock)
+            {
+                ObjectDisposedException.ThrowIf(disposed, this);
+                Task<T> next = pendingOperation.ContinueWith(_ => operation(),
+                    CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+                pendingOperation = next;
+                return next;
+            }
+        }
+
+        private static void ReportFailure(string message)
+        {
+            Debug.WriteLine(message);
+            Console.Error.WriteLine(message);
         }
 
         /// <summary>
@@ -107,15 +141,17 @@ namespace SasaLibDNet8.LogSystem
         /// <param name="ClsLogon">true:の時偽装ログオンを実行、false:の時は偽装ログオン情報は無視し実行中のアカウントを使います</param>
         public void SetClsLogon(string DomainName, string UserName, string UserPassword, bool ClsLogon)
         {
-            this.DomainName = DomainName;
-            this.UserName = UserName;
-            this.UserPassword = UserPassword;
-            this.ClsLogon = ClsLogon;
+            QueueOperation(() =>
+            {
+                this.DomainName = DomainName;
+                this.UserName = UserName;
+                this.UserPassword = UserPassword;
+                this.ClsLogon = ClsLogon;
+                return true;
+            }).GetAwaiter().GetResult();
 
-            WriteLine($"■Log.SetClsLogon(..)呼び出されました。DomainName:{DomainName} UserName:{UserName} UserPassword:{UserPassword} ClsLogon:{ClsLogon}");
+            WriteLine($"■Log.SetClsLogon(..)呼び出されました。DomainName:{DomainName} UserName:{UserName} ClsLogon:{ClsLogon}");
         }
-
-        /// <summary>
 
         /// <summary>
         /// ロギングフォルダ変更
@@ -124,82 +160,70 @@ namespace SasaLibDNet8.LogSystem
         /// <returns></returns>
         public bool ChangeLoggingFolder(string newLoggingFolder, out string aaa)
         {
-            aaa = null;
+            var result = QueueOperation(() =>
+            {
+                bool success = ChangeLoggingFolderCore(newLoggingFolder, out string error);
+                return (Success: success, Error: error);
+            }).GetAwaiter().GetResult();
+            aaa = result.Error;
+            return result.Success;
+        }
+
+        private bool ChangeLoggingFolderCore(string newLoggingFolder, out string error)
+        {
+            error = null;
             if (string.IsNullOrWhiteSpace(newLoggingFolder))
             {
-                WriteLine($"※Log.ChangeLoggingFolder(..) エラー 引数がまちがっています。");
+                error = "※Log.ChangeLoggingFolder(..) エラー 引数がまちがっています。";
+                ReportFailure(error);
                 return false;
             }
 
-
-            // 現在の保存先を退避
-            string oldLoggingFolder = CurrnetLogFolder;
-
-            WithFakeAccount resultFake = new WithFakeAccount(DomainName, UserName, UserPassword, ClsLogon, () =>
+            Logging replacement = null;
+            try
             {
-                WriteLine($"■現在のロギング先 {CurrnetLogFolder} です。");
-                if (ClsLogon)
+                if (string.Equals(Path.GetFullPath(newLoggingFolder).TrimEnd(Path.DirectorySeparatorChar),
+                    Path.GetFullPath(CurrnetLogFolder).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
                 {
-                    WriteLine($"■偽装ログオンを指定されています。ドメイン: {DomainName} , ユーザー名: {UserName} です。");
+                    error = WriteLogCore($"■ログ出力先 {CurrnetLogFolder} を引き続き使用します。");
+                    if (error != null)
+                        ReportFailure(error);
+                    return error == null;
                 }
 
-                Uri u = new Uri(newLoggingFolder);
-
-                if (u.IsUnc)
+                string failure = null;
+                using var account = new WithFakeAccount(DomainName, UserName, UserPassword,
+                    ClsLogon && !FileFolder.IsLocalPath(newLoggingFolder), () =>
+                    {
+                        replacement = CreateLogging(newLoggingFolder);
+                        failure = replacement.ResultLogRotateWriteLine(
+                            FormatMessage($"■{CurrnetLogFolder} から {newLoggingFolder} へ書き込み先を変更します。"),
+                            FlashSync: true).GetAwaiter().GetResult();
+                    });
+                if (failure != null)
                 {
-                    WriteLine($"■ログファイル切替先{newLoggingFolder} はUNCファイルです");
-
-                    if (FileFolder.IsNetworkFolderExists(newLoggingFolder) == false)
-                    {
-                        WriteLine($"※ロギングフォルダ {newLoggingFolder}にアクセスできませんでした");
-                        WriteLine($"※ロギングフォルダを {oldLoggingFolder} から {newLoggingFolder} へ変更できませんでした。{CurrnetLogFolder} を使います。");
-                        return false;
-                    }
-                    else
-                    {
-                        if (FileCreateTest(newLoggingFolder))
-                        {
-                            WriteLine($"■ロギングフォルダ {newLoggingFolder} はアクセス可能です");
-                        }
-                    }
-                }
-                bool result = FileCreateTest(newLoggingFolder);
-                if (result)
-                {
-                    WriteLine($"\r\n■{oldLoggingFolder} から {newLoggingFolder} へ書き込み先を変更しました。");
-
-
-                    logging = CreateLogging(newLoggingFolder);
-
-
-                    if (logging != null)
-                    {
-                        CurrnetLogFolder = newLoggingFolder; // プロパティ CurrentLogFolder を変更します。
-
-                        WriteLine($"■SasaLib.Logging オブジェクトを 再生成しました。logFileFolder={CurrnetLogFolder},identifier={Identifier}");
-                    }
-                    else
-                    {
-                        WriteLine($"※SasaLib.Logging  オブジェクトの 再生成に失敗しました。logFileFolder={CurrnetLogFolder},identifier={Identifier}");
-                        return false;
-                    }
-                }
-                else
-                {
-                    WriteLine($"※ロギングフォルダを {oldLoggingFolder} から {newLoggingFolder} へ変更できませんでした。{oldLoggingFolder} を使います。");
+                    error = $"※ロギングフォルダ {newLoggingFolder} への書き込みに失敗しました: {failure}";
+                    ReportFailure(error);
                     return false;
-
                 }
 
+                logging.Close();
+                logging = replacement;
+                replacement = null;
+                CurrnetLogFolder = newLoggingFolder;
+                CurrnetLogFullFileName = logging.GetLogFilePath();
                 return true;
-
-            });
-
-            object fakeresult = resultFake.GetResult();
-
-            return (bool)fakeresult;
-
-
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException)
+            {
+                error = $"※ロギングフォルダ {newLoggingFolder} への変更に失敗しました: {ex.Message}";
+                ReportFailure(error);
+                return false;
+            }
+            finally
+            {
+                replacement?.Close();
+            }
         }
 
         private Logging CreateLogging(string baseFolder)
@@ -210,70 +234,59 @@ namespace SasaLibDNet8.LogSystem
                 _addinVer = $"({ToyoAddinVersion})";
             if (CadDisplayVersion != null)
                 _cadVer = $"({CadDisplayVersion})";
-            var logging = new SasaLib.Logging(baseFolder, $"{this.Identifier}{_addinVer}{_cadVer}[{Environment.UserName}].log");
+            var logging = new SasaLib.Logging(baseFolder, $"{this.Identifier}{_addinVer}{_cadVer}[{Environment.UserName}].log",
+                append: true, fallbackToTemp: false);
 
             return logging;
         }
 
         /// <summary>
-        /// 
+        /// 一時ファイルを作らず、受付順にログを書き込みます。
         /// </summary>
-        /// <param name="msg"></param>
+        /// <param name="Msg">ログメッセージ。</param>
         public void WriteLine(string Msg)
         {
-            if (SasaLib.FileFolder.IsLocalPath(CurrnetLogFolder))
+            _ = QueueOperation(() =>
             {
-                ClsLogon = false;
-            }
-
-            new WithFakeAccount(DomainName, UserName, UserPassword, ClsLogon, () =>
-            {
-                Task.Run(() =>
+                try
                 {
-                    if (FileCreateTest(CurrnetLogFolder) == false)
-                    {
-                        string aaa;
-                        if (ChangeLoggingFolder(LocalLogFolder, out aaa))
-                        {
-                            WriteLine($"※{CurrnetLogFolder}へのﾛｸﾞﾒｯｾｰｼﾞのﾃｽﾄ書込みができないため{LocalLogFolder}へ変更しました");
-                        }
-                        else
-                        {
-                            string source = "InventorTOYOaddin";
+                    string error = WriteLogCore(Msg);
+                    if (error == null)
+                        return true;
 
-                            try
-                            {
-                                //ソースが存在していない時は、作成する
-                                if (!System.Diagnostics.EventLog.SourceExists(source))
-                                {
-                                    //ログ名を空白にすると、"Application"となる
-                                    System.Diagnostics.EventLog.CreateEventSource(source, "");
-                                }
+                    string failure = $"※ログ書き込みに失敗しました。{CurrnetLogFolder}: {error}";
+                    ReportFailure(failure + Environment.NewLine + Msg);
+                    if (!ChangeLoggingFolderCore(LocalLogFolder, out _))
+                        return false;
 
-                                EventLog.WriteEntry(source, $"※{CurrnetLogFolder}へのﾛｸﾞﾒｯｾｰｼﾞのﾃｽﾄ書込みができないため{LocalLogFolder}へ変更しようとしましたが失敗しました", EventLogEntryType.Error, 0);
-                            }
-                            catch (Exception ex)
-                            {
-                                Console.WriteLine(ex.Message);
-                            }
-
-                        }
-                    }
-
-
-                    if (string.IsNullOrWhiteSpace(Identifier))
-                    {
-                        logging.LogRotateWriteLine(Msg, FlashSync: true);
-                    }
-                    else
-                    {
-                        logging.LogRotateWriteLine(Identifier + " " + Msg, FlashSync: true);
-                    }
-                    CurrnetLogFullFileName = logging.GetLogFilePath();
-                });
+                    string retryError = WriteLogCore(failure + Environment.NewLine + Msg);
+                    if (retryError != null)
+                        ReportFailure($"※ローカルログへの再書き込みに失敗しました: {retryError}");
+                    return retryError == null;
+                }
+                catch (Exception ex)
+                {
+                    ReportFailure($"※ログ出力処理で例外が発生しました: {ex}");
+                    return false;
+                }
             });
         }
 
+        private string FormatMessage(string message)
+        {
+            return string.IsNullOrWhiteSpace(Identifier) ? message : Identifier + " " + message;
+        }
+
+        private string WriteLogCore(string message)
+        {
+            using var account = new WithFakeAccount(DomainName, UserName, UserPassword,
+                ClsLogon && !FileFolder.IsLocalPath(CurrnetLogFolder), () =>
+                    (object)logging.ResultLogRotateWriteLine(FormatMessage(message), FlashSync: true)
+                        .GetAwaiter().GetResult());
+            string error = (string)account.GetResult();
+            CurrnetLogFullFileName = logging.GetLogFilePath();
+            return error;
+        }
 
         /// <summary>
         /// ファイル作成が可能かを調査する
